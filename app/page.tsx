@@ -1,62 +1,77 @@
-import { Button } from "@/components/ui/button";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
-import { ArrowRight, Sparkles } from "lucide-react";
+import { desc, eq, asc } from 'drizzle-orm'
+import { headers } from 'next/headers'
+import { redirect } from 'next/navigation'
+import { UpwardDashboard } from '@/components/upward-dashboard'
+import { auth } from '@/lib/auth'
+import { db } from '@/lib/db'
+import { activeFocus, avatarUnlocks, focusSessions, tasks } from '@/lib/db/schema'
+import { ensurePreferences, ensureWallet } from '@/lib/upward-data'
+import { getCommunitySnapshot } from '@/lib/community-data'
 
-export default function Home() {
-  return (
-    <main className="min-h-screen">
-      <div className="mx-auto flex max-w-4xl flex-col items-center justify-center gap-8 px-6 py-24 text-center">
-        <div className="inline-flex items-center gap-2 rounded-full border px-4 py-1.5 text-sm text-muted-foreground">
-          <Sparkles className="size-4" />
-          Ready to build
-        </div>
-        <h1 className="text-4xl font-semibold tracking-tight sm:text-5xl">
-          Welcome to your app
-        </h1>
-        <p className="max-w-xl text-balance text-lg leading-relaxed text-muted-foreground">
-          This is a fresh Next.js project with Tailwind CSS and shadcn/ui
-          already wired up. Tell me what you want to build and we&apos;ll take
-          it from here.
-        </p>
-        <div className="flex flex-col gap-3 sm:flex-row">
-          <Button size="lg" className="gap-2">
-            Get started
-            <ArrowRight className="size-4" />
-          </Button>
-          <Button size="lg" variant="outline">
-            Learn more
-          </Button>
-        </div>
-        <div className="grid w-full gap-4 pt-12 sm:grid-cols-3">
-          <Card className="text-left">
-            <CardHeader>
-              <CardTitle>Fast</CardTitle>
-              <CardDescription>Powered by Next.js</CardDescription>
-            </CardHeader>
-            <CardContent />
-          </Card>
-          <Card className="text-left">
-            <CardHeader>
-              <CardTitle>Modern</CardTitle>
-              <CardDescription>Tailwind CSS v4 styling</CardDescription>
-            </CardHeader>
-            <CardContent />
-          </Card>
-          <Card className="text-left">
-            <CardHeader>
-              <CardTitle>Composable</CardTitle>
-              <CardDescription>shadcn/ui components</CardDescription>
-            </CardHeader>
-            <CardContent />
-          </Card>
-        </div>
-      </div>
-    </main>
-  );
+export default async function HomePage() {
+  const session = await auth.api.getSession({ headers: await headers() })
+  if (!session?.user) redirect('/sign-in')
+  const userId = session.user.id
+  const communitySnapshot = await getCommunitySnapshot(userId)
+
+  const [userTasks, userSessions, wallet, preferences, avatarRows, activeRows] = await Promise.all([
+    db.select().from(tasks)
+      .where(eq(tasks.userId, userId))
+      .orderBy(asc(tasks.completed), asc(tasks.scheduledDate), desc(tasks.createdAt)),
+    db.select().from(focusSessions)
+      .where(eq(focusSessions.userId, userId))
+      .orderBy(desc(focusSessions.startedAt))
+      .limit(100),
+    ensureWallet(userId),
+    ensurePreferences(userId),
+    db.select({ avatarKey: avatarUnlocks.avatarKey }).from(avatarUnlocks).where(eq(avatarUnlocks.userId, userId)),
+    db.select().from(activeFocus).where(eq(activeFocus.userId, userId)).limit(1),
+  ])
+
+  const active = activeRows[0]
+  return <UpwardDashboard
+    name={session.user.name}
+    email={session.user.email}
+    initialTasks={userTasks.map((task) => ({
+      id: task.id,
+      title: task.title,
+      category: task.category,
+      priority: task.priority,
+      dueAt: task.dueAt?.toISOString() ?? null,
+      scheduledDate: task.scheduledDate ?? (task.dueAt?.toISOString().slice(0, 10) ?? null),
+      estimatedMinutes: task.estimatedMinutes,
+      completed: task.completed,
+      completedAt: task.completedAt?.toISOString() ?? null,
+      createdAt: task.createdAt.toISOString(),
+    }))}
+    initialSessions={userSessions.map((focusSession) => ({
+      id: focusSession.id,
+      goalMinutes: focusSession.goalMinutes,
+      taskId: focusSession.taskId,
+      durationSeconds: focusSession.durationSeconds,
+      rewardCoins: focusSession.rewardCoins,
+      rewardGp: focusSession.rewardGp,
+      startedAt: focusSession.startedAt.toISOString(),
+      endedAt: focusSession.endedAt.toISOString(),
+    }))}
+    initialWallet={{
+      coins: wallet.coins,
+      weeklyGp: wallet.weeklyGp - wallet.weeklyGpPenalty,
+      lifetimeGp: wallet.lifetimeGp,
+      weekStart: wallet.weekStart,
+      showOnLeaderboard: wallet.showOnLeaderboard,
+    }}
+    initialPreferences={{ theme: preferences.theme === 'dark' ? 'dark' : 'light', avatarKey: preferences.avatarKey, username: preferences.username ?? '' }}
+    initialUnlockedAvatars={avatarRows.map((avatar) => avatar.avatarKey)}
+    initialCommunitySessions={communitySnapshot.sessions}
+    isCommunityAdmin={communitySnapshot.isAdmin}
+    initialActiveFocus={active ? {
+      id: active.id,
+      taskId: active.taskId,
+      goalMinutes: active.goalMinutes,
+      startedAt: active.startedAt.toISOString(),
+      pausedAt: active.pausedAt?.toISOString() ?? null,
+      pausedSeconds: active.pausedSeconds,
+    } : null}
+  />
 }
